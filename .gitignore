@@ -1,0 +1,8 @@
+.env
+documentacion/credenciales.local.md
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+private_storage/
