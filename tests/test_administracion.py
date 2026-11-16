@@ -16,9 +16,11 @@ from app.base_datos.base import BaseDatos
 from app.modelos.evento_auditoria import EventoAuditoria
 from app.modelos.credencial import Credencial
 from app.modelos.perfil_experto import PerfilExperto
+from app.modelos.perfil_tecnico_indexado import PerfilTecnicoIndexado
 from app.modelos.usuario import Usuario
 from app.nucleo.configuracion import configuracion
 from app.servicios.administracion import (
+    decidir_credencial_adicional,
     decidir_experto,
     listar_expertos_para_seguimiento,
     listar_expertos_pendientes,
@@ -187,6 +189,71 @@ class PruebasRevisionAdministrativa(unittest.TestCase):
         self.assertEqual(evento.tipo_evento, "administrador_aprobo_experto")
         credenciales = self.sesion.scalars(select(Credencial)).all()
         self.assertTrue(all(c.estado == "verificado" for c in credenciales))
+
+    def test_aprobar_nueva_certificacion_mantiene_perfil_activo_y_actualiza_indice(self) -> None:
+        self.perfil.estado_verificacion = "verificado"
+        credencial = Credencial(
+            id=uuid4(),
+            experto_id=self.perfil.id,
+            tipo="certificacion_adicional",
+            nombre_documento="Auditor líder",
+            institucion="Entidad certificadora",
+            clave_almacenamiento=self.guardar_pdf(),
+            sha256=hashlib.sha256(self.pdf_valido).hexdigest(),
+            estado="pendiente",
+        )
+        self.sesion.add(credencial)
+        self.sesion.commit()
+
+        resultado = decidir_credencial_adicional(
+            self.sesion,
+            self.administrador,
+            self.perfil.id,
+            credencial.id,
+            aprobado=True,
+        )
+
+        indice = self.sesion.scalar(
+            select(PerfilTecnicoIndexado).where(
+                PerfilTecnicoIndexado.experto_id == self.perfil.id
+            )
+        )
+        self.assertEqual(resultado.estado, "verificado")
+        self.assertEqual(self.perfil.estado_verificacion, "verificado")
+        self.assertIn("Auditor líder", self.perfil.certificaciones)
+        self.assertIsNotNone(indice)
+        self.assertIn("Auditor líder", indice.hoja_vida["certificaciones"])
+
+    def test_rechazar_actualizacion_conserva_perfil_y_guarda_el_motivo(self) -> None:
+        self.perfil.estado_verificacion = "verificado"
+        credencial = Credencial(
+            id=uuid4(),
+            experto_id=self.perfil.id,
+            tipo="estudio_adicional",
+            nombre_documento="Diplomado en calidad",
+            institucion="Universidad de prueba",
+            nivel_academico="Diplomado",
+            anio_graduacion=2025,
+            clave_almacenamiento=self.guardar_pdf(),
+            sha256=hashlib.sha256(self.pdf_valido).hexdigest(),
+            estado="pendiente",
+        )
+        self.sesion.add(credencial)
+        self.sesion.commit()
+        motivo = "El documento no permite verificar la institución."
+
+        resultado = decidir_credencial_adicional(
+            self.sesion,
+            self.administrador,
+            self.perfil.id,
+            credencial.id,
+            aprobado=False,
+            motivo=motivo,
+        )
+
+        self.assertEqual(resultado.estado, "rechazado")
+        self.assertEqual(resultado.observacion_revision, motivo)
+        self.assertEqual(self.perfil.estado_verificacion, "verificado")
 
     def test_rechazar_desactiva_cuenta_y_audita_motivo(self) -> None:
         motivo = "No cumple la experiencia requerida."

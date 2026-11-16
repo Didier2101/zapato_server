@@ -10,6 +10,7 @@ from app.esquemas.administracion import (
     DecisionExpertoRespuesta,
     ExpertoSeguimientoFilaRespuesta,
     ExpertoPendienteRespuesta,
+    RechazarCredencialSolicitud,
     RechazarExpertoSolicitud,
 )
 from app.esquemas.autenticacion import UsuarioSesionRespuesta
@@ -20,6 +21,14 @@ from app.esquemas.empresas import (
 )
 from app.esquemas.experto import CredencialExpertoRespuesta
 from app.esquemas.comercial import ConfiguracionComercialSolicitud
+from app.esquemas.valoraciones import (
+    ComentarioPendienteRespuesta,
+    DisputaCompletadoPendienteRespuesta,
+    DecisionDisputaRespuesta,
+    DecisionDisputaSolicitud,
+    DecisionComentarioRespuesta,
+    DecisionComentarioSolicitud,
+)
 from app.modelos.credencial import Credencial
 from app.modelos.evento_auditoria import EventoAuditoria
 from app.modelos.necesidad import Necesidad
@@ -37,6 +46,7 @@ from app.servicios.matching import (
     listar_coincidencias_elegibles,
 )
 from app.servicios.administracion import (
+    decidir_credencial_adicional,
     decidir_experto,
     estado_ciclo_experto,
     obtener_experto_para_seguimiento,
@@ -52,6 +62,12 @@ from app.servicios.cursos import (
     listar_cursos_administracion,
     publicar_curso,
     detalle_progreso_cursos,
+)
+from app.servicios.valoraciones import (
+    decidir_comentario,
+    decidir_disputa_completado,
+    listar_comentarios_pendientes,
+    listar_disputas_completado_pendientes,
 )
 
 router = APIRouter(prefix="/administracion", tags=["administración"])
@@ -77,9 +93,9 @@ def actualizar_configuracion_comercial(
     configuracion.iva = solicitud.iva
     configuracion.rangos = [rango.model_dump(mode="json") for rango in solicitud.rangos]
     sesion.flush()
-    from app.servicios.matching import calcular_coincidencias
-    for necesidad in sesion.scalars(select(Necesidad).where(Necesidad.estado == "publicada")).all():
-        calcular_coincidencias(sesion, necesidad)
+    from app.servicios.matching import recalcular_coincidencias_solicitadas
+
+    recalcular_coincidencias_solicitadas(sesion)
     sesion.add(EventoAuditoria(
         actor_id=administrador.id,
         tipo_evento="administrador_actualizo_configuracion_comercial",
@@ -98,6 +114,71 @@ def consultar_sesion_administrativa(
         usuario_id=usuario.id,
         correo=usuario.correo,
         rol=usuario.rol,
+    )
+
+
+@router.get(
+    "/valoraciones/pendientes",
+    response_model=list[ComentarioPendienteRespuesta],
+)
+def consultar_comentarios_pendientes(
+    administrador: Usuario = Depends(exigir_administrador),
+    sesion: Session = Depends(obtener_sesion),
+) -> list[ComentarioPendienteRespuesta]:
+    return listar_comentarios_pendientes(sesion)
+
+
+@router.get(
+    "/valoraciones/disputas",
+    response_model=list[DisputaCompletadoPendienteRespuesta],
+)
+def consultar_disputas_completado(
+    administrador: Usuario = Depends(exigir_administrador),
+    sesion: Session = Depends(obtener_sesion),
+) -> list[DisputaCompletadoPendienteRespuesta]:
+    return listar_disputas_completado_pendientes(sesion)
+
+
+@router.patch(
+    "/valoraciones/disputas/{coincidencia_id}",
+    response_model=DecisionDisputaRespuesta,
+)
+def decidir_disputa_trabajo(
+    coincidencia_id: UUID,
+    solicitud: DecisionDisputaSolicitud,
+    administrador: Usuario = Depends(exigir_administrador),
+    sesion: Session = Depends(obtener_sesion),
+) -> DecisionDisputaRespuesta:
+    coincidencia = decidir_disputa_completado(
+        sesion, administrador, coincidencia_id, solicitud
+    )
+    if coincidencia.estado_disputa not in {"aceptada", "rechazada"}:
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo confirmar la resolución del reporte.",
+        )
+    return DecisionDisputaRespuesta(
+        coincidencia_id=coincidencia.id,
+        estado_disputa=coincidencia.estado_disputa,
+    )
+
+
+@router.patch(
+    "/valoraciones/{valoracion_id}/comentario",
+    response_model=DecisionComentarioRespuesta,
+)
+def decidir_comentario_valoracion(
+    valoracion_id: UUID,
+    solicitud: DecisionComentarioSolicitud,
+    administrador: Usuario = Depends(exigir_administrador),
+    sesion: Session = Depends(obtener_sesion),
+) -> DecisionComentarioRespuesta:
+    valoracion = decidir_comentario(
+        sesion, administrador, valoracion_id, solicitud
+    )
+    return DecisionComentarioRespuesta(
+        id=valoracion.id,
+        comentario_estado=valoracion.estado_comentario,
     )
 
 
@@ -247,6 +328,12 @@ def consultar_expertos_pendientes(
                     tipo=documento.tipo,
                     nombre_documento=documento.nombre_documento,
                     estado=documento.estado,
+                    institucion=documento.institucion,
+                    nivel_academico=documento.nivel_academico,
+                    anio_graduacion=documento.anio_graduacion,
+                    emitida_el=documento.emitida_el,
+                    vence_el=documento.vence_el,
+                    observacion_revision=documento.observacion_revision,
                 )
                 for documento in repositorio_administracion.listar_credenciales(
                     sesion, perfil.id
@@ -322,6 +409,12 @@ def consultar_detalle_seguimiento_experto(
                 tipo=documento.tipo,
                 nombre_documento=documento.nombre_documento,
                 estado=documento.estado,
+                institucion=documento.institucion,
+                nivel_academico=documento.nivel_academico,
+                anio_graduacion=documento.anio_graduacion,
+                emitida_el=documento.emitida_el,
+                vence_el=documento.vence_el,
+                observacion_revision=documento.observacion_revision,
             )
             for documento in repositorio_administracion.listar_credenciales(
                 sesion, perfil.id
@@ -499,4 +592,68 @@ def rechazar_experto(
         perfil_id=perfil.id,
         estado_verificacion=perfil.estado_verificacion,
         cuenta_activa=usuario.activo,
+    )
+
+
+@router.post(
+    "/expertos/{perfil_id}/actualizaciones/{credencial_id}/aprobar",
+    response_model=CredencialExpertoRespuesta,
+)
+def aprobar_actualizacion_experto(
+    perfil_id: UUID,
+    credencial_id: UUID,
+    administrador: Usuario = Depends(exigir_administrador),
+    sesion: Session = Depends(obtener_sesion),
+) -> CredencialExpertoRespuesta:
+    credencial = decidir_credencial_adicional(
+        sesion,
+        administrador,
+        perfil_id,
+        credencial_id,
+        aprobado=True,
+    )
+    return CredencialExpertoRespuesta(
+        id=credencial.id,
+        tipo=credencial.tipo,
+        nombre_documento=credencial.nombre_documento,
+        estado=credencial.estado,
+        institucion=credencial.institucion,
+        nivel_academico=credencial.nivel_academico,
+        anio_graduacion=credencial.anio_graduacion,
+        emitida_el=credencial.emitida_el,
+        vence_el=credencial.vence_el,
+        observacion_revision=credencial.observacion_revision,
+    )
+
+
+@router.post(
+    "/expertos/{perfil_id}/actualizaciones/{credencial_id}/rechazar",
+    response_model=CredencialExpertoRespuesta,
+)
+def rechazar_actualizacion_experto(
+    perfil_id: UUID,
+    credencial_id: UUID,
+    solicitud: RechazarCredencialSolicitud,
+    administrador: Usuario = Depends(exigir_administrador),
+    sesion: Session = Depends(obtener_sesion),
+) -> CredencialExpertoRespuesta:
+    credencial = decidir_credencial_adicional(
+        sesion,
+        administrador,
+        perfil_id,
+        credencial_id,
+        aprobado=False,
+        motivo=solicitud.motivo,
+    )
+    return CredencialExpertoRespuesta(
+        id=credencial.id,
+        tipo=credencial.tipo,
+        nombre_documento=credencial.nombre_documento,
+        estado=credencial.estado,
+        institucion=credencial.institucion,
+        nivel_academico=credencial.nivel_academico,
+        anio_graduacion=credencial.anio_graduacion,
+        emitida_el=credencial.emitida_el,
+        vence_el=credencial.vence_el,
+        observacion_revision=credencial.observacion_revision,
     )

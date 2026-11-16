@@ -90,6 +90,12 @@ class RechazarExpertoSolicitud(BaseModel):
     ]
 
 
+class RechazarCredencialSolicitud(BaseModel):
+    motivo: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=1000)
+    ]
+
+
 class DecisionExpertoRespuesta(BaseModel):
     perfil_id: UUID
     estado_verificacion: str

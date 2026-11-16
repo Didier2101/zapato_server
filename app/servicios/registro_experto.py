@@ -1,4 +1,6 @@
 import hashlib
+from datetime import date
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -10,6 +12,7 @@ from app.esquemas.experto import (
     DisponibilidadExpertoSolicitud,
     DatosPerfilExpertoSolicitud,
     RegistroCuentaExpertoSolicitud,
+    TelefonoPerfilExpertoSolicitud,
 )
 from app.modelos.consentimiento import Consentimiento
 from app.modelos.credencial import Credencial
@@ -20,7 +23,7 @@ from app.modelos.necesidad import Necesidad
 from app.modelos.usuario import Usuario
 from app.servicios.documentos import TAMANO_MAXIMO_PDF, leer_pdf_privado
 from app.servicios import almacenamiento
-from app.servicios.matching import calcular_coincidencias
+from app.servicios.matching import recalcular_coincidencias_solicitadas
 from app.servicios.verificacion_registro import enviar_verificacion_registro
 from app.nucleo.seguridad import hashear_contrasena
 from app.repositorios import expertos as repositorio_expertos
@@ -162,6 +165,33 @@ def guardar_datos_perfil_experto(
     return perfil
 
 
+def actualizar_telefono_experto(
+    sesion: Session,
+    usuario: Usuario,
+    solicitud: TelefonoPerfilExpertoSolicitud,
+) -> PerfilExperto:
+    perfil = repositorio_expertos.buscar_perfil_por_usuario(sesion, usuario)
+    if perfil is None:
+        raise PerfilExpertoNoEncontradoError
+    if perfil.estado_verificacion != "verificado":
+        raise ValueError("Solo puedes actualizar el teléfono directamente cuando tu perfil está aprobado.")
+    if perfil.telefono == solicitud.telefono:
+        return perfil
+
+    perfil.telefono = solicitud.telefono
+    sesion.add(
+        EventoAuditoria(
+            id=uuid4(),
+            actor_id=usuario.id,
+            tipo_evento="experto_actualizo_telefono",
+            tipo_recurso="perfil_experto",
+            recurso_id=perfil.id,
+        )
+    )
+    sesion.commit()
+    return perfil
+
+
 def guardar_disponibilidad_experto(
     sesion: Session,
     usuario: Usuario,
@@ -184,11 +214,7 @@ def guardar_disponibilidad_experto(
         )
     )
     if perfil.estado_verificacion == "verificado" and usuario.activo:
-        necesidades_publicadas = sesion.scalars(
-            select(Necesidad).where(Necesidad.estado == "publicada")
-        ).all()
-        for necesidad in necesidades_publicadas:
-            calcular_coincidencias(sesion, necesidad)
+        recalcular_coincidencias_solicitadas(sesion)
     sesion.commit()
     return perfil
 
@@ -243,6 +269,77 @@ def agregar_credencial(
             id=uuid4(),
             actor_id=usuario.id,
             tipo_evento="experto_cargo_documento",
+            tipo_recurso="credencial",
+            recurso_id=credencial.id,
+            detalles=tipo,
+        )
+    )
+    sesion.commit()
+    return credencial
+
+
+def agregar_credencial_adicional(
+    sesion: Session,
+    usuario: Usuario,
+    *,
+    tipo: Literal["certificacion_adicional", "estudio_adicional"],
+    nombre_documento: str,
+    institucion: str,
+    clave_almacenamiento: str,
+    sha256: str,
+    nivel_academico: str | None = None,
+    anio_graduacion: int | None = None,
+    emitida_el: date | None = None,
+    vence_el: date | None = None,
+) -> Credencial:
+    perfil = repositorio_expertos.buscar_perfil_por_usuario(sesion, usuario)
+    if perfil is None:
+        raise PerfilExpertoNoEncontradoError
+    if perfil.estado_verificacion != "verificado":
+        raise ValueError("Solo puedes agregar estudios o certificaciones con un perfil aprobado.")
+    if tipo == "estudio_adicional" and (
+        nivel_academico is None or anio_graduacion is None
+    ):
+        raise ValueError("Completa el nivel académico y el año de graduación.")
+    if tipo == "certificacion_adicional" and (
+        emitida_el is not None and vence_el is not None and vence_el < emitida_el
+    ):
+        raise ValueError("La fecha de vencimiento no puede ser anterior a la fecha de emisión.")
+
+    nombre_normalizado = nombre_documento.strip().casefold()
+    institucion_normalizada = institucion.strip().casefold()
+    duplicado_pendiente = any(
+        documento.tipo == tipo
+        and (documento.nombre_documento or "").strip().casefold()
+        == nombre_normalizado
+        and (documento.institucion or "").strip().casefold()
+        == institucion_normalizada
+        and documento.estado == "pendiente"
+        for documento in repositorio_expertos.listar_credenciales(sesion, perfil.id)
+    )
+    if duplicado_pendiente:
+        raise ValueError("Ya tienes un elemento igual pendiente de revisión.")
+
+    credencial = Credencial(
+        id=uuid4(),
+        experto_id=perfil.id,
+        tipo=tipo,
+        nombre_documento=nombre_documento,
+        clave_almacenamiento=clave_almacenamiento,
+        sha256=sha256,
+        estado="pendiente",
+        institucion=institucion,
+        nivel_academico=nivel_academico,
+        anio_graduacion=anio_graduacion,
+        emitida_el=emitida_el,
+        vence_el=vence_el,
+    )
+    sesion.add(credencial)
+    sesion.add(
+        EventoAuditoria(
+            id=uuid4(),
+            actor_id=usuario.id,
+            tipo_evento="experto_agrego_credencial_adicional",
             tipo_recurso="credencial",
             recurso_id=credencial.id,
             detalles=tipo,

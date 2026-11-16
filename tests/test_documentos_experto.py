@@ -18,6 +18,7 @@ from app.base_datos.base import BaseDatos
 from app.esquemas.experto import (
     DatosPerfilExpertoSolicitud,
     RegistroCuentaExpertoSolicitud,
+    TelefonoPerfilExpertoSolicitud,
 )
 from app.modelos.credencial import Credencial
 from app.modelos.perfil_experto import PerfilExperto
@@ -30,6 +31,8 @@ from app.servicios.registro_experto import (
     registrar_cuenta_experto,
 )
 from app.api.v1.rutas.expertos import (
+    actualizar_telefono_mi_perfil,
+    agregar_actualizacion_perfil,
     descargar_documento_propio,
     subir_documento_experto,
 )
@@ -307,6 +310,59 @@ class PruebasDocumentosExperto(unittest.TestCase):
                         respuesta.id, otro_usuario, self.sesion
                     )
                 self.assertEqual(contexto.exception.status_code, 404)
+
+    def test_perfil_aprobado_actualiza_telefono_y_envia_credencial_adicional(self) -> None:
+        usuario, perfil = registrar_cuenta_experto(
+            self.sesion,
+            RegistroCuentaExpertoSolicitud(
+                correo="actualizacion@example.com",
+                contrasena="ClaveSeguraDePrueba2026",
+                acepta_tratamiento_datos=True,
+            ),
+        )
+        perfil.estado_verificacion = "verificado"
+        perfil.certificaciones = ["Certificación previa"]
+        self.sesion.commit()
+        objetos: dict[str, bytes] = {}
+
+        with patch.object(
+            almacenamiento,
+            "guardar",
+            side_effect=lambda clave, datos, tipo: objetos.__setitem__(clave, datos),
+        ):
+            respuesta_telefono = actualizar_telefono_mi_perfil(
+                TelefonoPerfilExpertoSolicitud(telefono="+57 300 123 4567"),
+                usuario,
+                self.sesion,
+            )
+            respuesta_credencial = asyncio.run(
+                agregar_actualizacion_perfil(
+                    tipo="certificacion_adicional",
+                    archivo=UploadFile(
+                        file=BytesIO(self.pdf_valido),
+                        filename="certificacion.pdf",
+                        headers=Headers({"content-type": "application/pdf"}),
+                    ),
+                    nombre_documento="Auditor líder",
+                    institucion="Entidad certificadora",
+                    nivel_academico=None,
+                    anio_graduacion=None,
+                    emitida_el=None,
+                    vence_el=None,
+                    usuario=usuario,
+                    sesion=self.sesion,
+                )
+            )
+
+        credencial = self.sesion.get(Credencial, respuesta_credencial.id)
+        self.assertEqual(respuesta_telefono.estado_verificacion, "verificado")
+        self.assertEqual(respuesta_telefono.telefono, "+57 300 123 4567")
+        self.assertEqual(perfil.estado_verificacion, "verificado")
+        self.assertEqual(perfil.certificaciones, ["Certificación previa"])
+        self.assertEqual(credencial.estado, "pendiente")
+        self.assertEqual(credencial.tipo, "certificacion_adicional")
+        self.assertEqual(credencial.nombre_documento, "Auditor líder")
+        self.assertIn(credencial.clave_almacenamiento, objetos)
 
 
 if __name__ == "__main__":

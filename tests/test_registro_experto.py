@@ -14,11 +14,15 @@ from app.esquemas.cuenta import ConfirmarCorreo
 from app.esquemas.experto import (
     DatosPerfilExpertoSolicitud,
     RegistroCuentaExpertoSolicitud,
+    TelefonoPerfilExpertoSolicitud,
 )
 from app.modelos.consentimiento import Consentimiento
+from app.modelos.credencial import Credencial
 from app.servicios.autenticacion import autenticar_usuario
 from app.servicios.registro_experto import (
     CorreoYaRegistradoError,
+    actualizar_telefono_experto,
+    agregar_credencial_adicional,
     guardar_datos_perfil_experto,
     registrar_cuenta_experto,
 )
@@ -201,6 +205,71 @@ class PruebasRegistroExperto(unittest.TestCase):
         )
         self.assertEqual(perfil.institucion_educativa, "Universidad de prueba")
         self.assertEqual(perfil.anio_graduacion, 2012)
+
+    def test_perfil_aprobado_actualiza_telefono_sin_perder_verificacion(self) -> None:
+        usuario, perfil = registrar_cuenta_experto(self.sesion, self.solicitud)
+        perfil.estado_verificacion = "verificado"
+        self.sesion.commit()
+
+        actualizado = actualizar_telefono_experto(
+            self.sesion,
+            usuario,
+            TelefonoPerfilExpertoSolicitud(telefono="+57 300 123 4567"),
+        )
+
+        self.assertEqual(actualizado.telefono, "+57 300 123 4567")
+        self.assertEqual(actualizado.estado_verificacion, "verificado")
+
+    def test_perfil_aprobado_agrega_certificacion_pendiente_sin_reemplazar_anteriores(self) -> None:
+        usuario, perfil = registrar_cuenta_experto(self.sesion, self.solicitud)
+        perfil.estado_verificacion = "verificado"
+        perfil.certificaciones = ["Certificación previa"]
+        self.sesion.commit()
+
+        credencial = agregar_credencial_adicional(
+            self.sesion,
+            usuario,
+            tipo="certificacion_adicional",
+            nombre_documento="Auditor interno",
+            institucion="Entidad certificadora",
+            clave_almacenamiento="documentos/nueva.pdf",
+            sha256="a" * 64,
+        )
+
+        self.assertEqual(credencial.estado, "pendiente")
+        self.assertEqual(credencial.institucion, "Entidad certificadora")
+        self.assertEqual(perfil.estado_verificacion, "verificado")
+        self.assertEqual(perfil.certificaciones, ["Certificación previa"])
+        self.assertEqual(
+            self.sesion.scalars(select(Credencial)).all(),
+            [credencial],
+        )
+
+    def test_perfil_aprobado_agrega_estudio_con_metadatos_sin_reemplazar_formacion(self) -> None:
+        usuario, perfil = registrar_cuenta_experto(self.sesion, self.solicitud)
+        perfil.estado_verificacion = "verificado"
+        perfil.programa_academico = "Carrera anterior"
+        perfil.institucion_educativa = "Institución anterior"
+        perfil.anio_graduacion = 2010
+        self.sesion.commit()
+
+        credencial = agregar_credencial_adicional(
+            self.sesion,
+            usuario,
+            tipo="estudio_adicional",
+            nombre_documento="Especialización en inocuidad",
+            institucion="Universidad nueva",
+            clave_almacenamiento="documentos/estudio.pdf",
+            sha256="b" * 64,
+            nivel_academico="Especialización",
+            anio_graduacion=2025,
+        )
+
+        self.assertEqual(credencial.estado, "pendiente")
+        self.assertEqual(credencial.nivel_academico, "Especialización")
+        self.assertEqual(credencial.anio_graduacion, 2025)
+        self.assertEqual(perfil.programa_academico, "Carrera anterior")
+        self.assertEqual(perfil.estado_verificacion, "verificado")
 
 
 if __name__ == "__main__":

@@ -466,9 +466,10 @@ def sembrar_expertos_demo() -> tuple[int, int, int, str]:
 
         sesion.flush()
         for necesidad in necesidades:
-            perfiles_por_necesidad += len(
-                calcular_coincidencias(sesion, necesidad)
-            )
+            if necesidad.busqueda_expertos_en is not None:
+                perfiles_por_necesidad += len(
+                    calcular_coincidencias(sesion, necesidad)
+                )
 
     return creados, actualizados, perfiles_por_necesidad, ciudad_demo
 

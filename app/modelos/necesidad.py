@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from uuid import UUID
 
@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     Boolean,
     Date,
+    DateTime,
     ForeignKey,
     Integer,
     JSON,
@@ -65,4 +66,7 @@ class Necesidad(ModeloIdentificado, ModeloConFechas, BaseDatos):
     hora_fin: Mapped[time | None] = mapped_column(Time)
     presupuesto_minimo: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     presupuesto_maximo: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    busqueda_expertos_en: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     estado: Mapped[str] = mapped_column(String(24), nullable=False, default="borrador")

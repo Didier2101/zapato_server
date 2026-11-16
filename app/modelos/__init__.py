@@ -13,6 +13,7 @@ from app.modelos.perfil_tecnico_indexado import PerfilTecnicoIndexado
 from app.modelos.progreso_curso import ProgresoCurso
 from app.modelos.usuario import Usuario
 from app.modelos.solicitud_desactivacion import SolicitudDesactivacion
+from app.modelos.valoracion_experto import ValoracionExperto
 
 __all__ = [
     "Acuerdo",
@@ -30,4 +31,5 @@ __all__ = [
     "ProgresoCurso",
     "Usuario",
     "SolicitudDesactivacion",
+    "ValoracionExperto",
 ]

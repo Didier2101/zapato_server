@@ -4,6 +4,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.modelos.evento_auditoria import EventoAuditoria
+from app.modelos.credencial import Credencial
 from app.modelos.necesidad import Necesidad
 from app.modelos.perfil_experto import PerfilExperto
 from app.modelos.usuario import Usuario
@@ -15,7 +16,7 @@ from app.servicios.registro_experto import (
 )
 from app.servicios.cursos import detalle_progreso_cursos, progreso_cursos
 from app.servicios.perfil_tecnico import indexar_perfil_tecnico
-from app.servicios.matching import calcular_coincidencias
+from app.servicios.matching import recalcular_coincidencias_solicitadas
 from app.modelos.perfil_tecnico_indexado import PerfilTecnicoIndexado
 from sqlalchemy import select
 
@@ -259,11 +260,7 @@ def decidir_experto(
         ):
             credencial.estado = "verificado"
         indexar_perfil_tecnico(sesion, perfil, usuario)
-        necesidades_publicadas = sesion.scalars(
-            select(Necesidad).where(Necesidad.estado == "publicada")
-        ).all()
-        for necesidad in necesidades_publicadas:
-            calcular_coincidencias(sesion, necesidad)
+        recalcular_coincidencias_solicitadas(sesion)
     else:
         indice = sesion.scalar(
             select(PerfilTecnicoIndexado).where(
@@ -287,3 +284,87 @@ def decidir_experto(
     sesion.add(evento)
     sesion.commit()
     return perfil, usuario
+
+
+def decidir_credencial_adicional(
+    sesion: Session,
+    administrador: Usuario,
+    perfil_id: UUID,
+    credencial_id: UUID,
+    *,
+    aprobado: bool,
+    motivo: str | None = None,
+) -> Credencial:
+    resultado = repositorio_administracion.buscar_experto(sesion, perfil_id)
+    if resultado is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró el perfil experto.",
+        )
+    perfil, usuario = resultado
+    credencial = repositorio_administracion.buscar_credencial(sesion, credencial_id)
+    if credencial is None or credencial.experto_id != perfil.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró la actualización solicitada.",
+        )
+    if credencial.tipo not in {"certificacion_adicional", "estudio_adicional"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Este documento no admite una revisión individual.",
+        )
+    if perfil.estado_verificacion != "verificado" or credencial.estado != "pendiente":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Esta actualización ya fue revisada o el perfil no está aprobado.",
+        )
+    nombre_certificacion = (credencial.nombre_documento or "").strip()
+    certificaciones_existentes = {
+        elemento.strip().casefold() for elemento in perfil.certificaciones
+    }
+    if (
+        aprobado
+        and credencial.tipo == "certificacion_adicional"
+        and nombre_certificacion
+        and nombre_certificacion.casefold() not in certificaciones_existentes
+        and len(perfil.certificaciones) >= 20
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="El perfil ya alcanzó el máximo de 20 certificaciones.",
+        )
+
+    if aprobado:
+        credencial.estado = "verificado"
+        credencial.observacion_revision = None
+        if credencial.tipo == "certificacion_adicional":
+            if (
+                nombre_certificacion
+                and nombre_certificacion.casefold() not in certificaciones_existentes
+            ):
+                perfil.certificaciones = [
+                    *perfil.certificaciones,
+                    nombre_certificacion,
+                ]
+        indexar_perfil_tecnico(sesion, perfil, usuario)
+        recalcular_coincidencias_solicitadas(sesion)
+    else:
+        credencial.estado = "rechazado"
+        credencial.observacion_revision = motivo
+
+    sesion.add(
+        EventoAuditoria(
+            id=uuid4(),
+            actor_id=administrador.id,
+            tipo_evento=(
+                "administrador_aprobo_actualizacion_experto"
+                if aprobado
+                else "administrador_rechazo_actualizacion_experto"
+            ),
+            tipo_recurso="credencial",
+            recurso_id=credencial.id,
+            detalles=None if aprobado else motivo,
+        )
+    )
+    sesion.commit()
+    return credencial

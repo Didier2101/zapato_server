@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -18,6 +19,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from app.api.dependencias import exigir_experto
 from app.base_datos.conexion import obtener_sesion
 from app.modelos.evento_auditoria import EventoAuditoria
+from app.modelos.necesidad import Necesidad
 from app.esquemas.experto import (
     CredencialExpertoRespuesta,
     DisponibilidadExpertoSolicitud,
@@ -26,11 +28,17 @@ from app.esquemas.experto import (
     PerfilExpertoRespuesta,
     RecomendacionesExpertoRespuesta,
     RegistroCuentaExpertoSolicitud,
+    TelefonoPerfilExpertoSolicitud,
 )
 from app.esquemas.cursos import (
     CursoExpertoRespuesta,
     EvaluacionCursoRespuesta,
     EvaluarCursoSolicitud,
+)
+from app.esquemas.valoraciones import (
+    ReporteTrabajoSolicitud,
+    ResumenCalificacionesExperto,
+    TrabajoCompletadoExpertoRespuesta,
 )
 from app.modelos.perfil_experto import PerfilExperto
 from app.modelos.usuario import Usuario
@@ -54,6 +62,8 @@ from app.servicios.cursos import (
 from app.servicios.registro_experto import (
     CorreoYaRegistradoError,
     PerfilExpertoNoEncontradoError,
+    actualizar_telefono_experto,
+    agregar_credencial_adicional,
     agregar_credencial,
     consultar_perfil_experto,
     enviar_perfil_a_revision,
@@ -68,6 +78,13 @@ from app.servicios.matching import (
     listar_recomendaciones_experto,
 )
 from app.servicios.comercial import calcular_estimacion, obtener_configuracion
+from app.servicios.valoraciones import (
+    fecha_habilitacion_calificacion,
+    listar_trabajos_completados_experto,
+    obtener_resumen_calificaciones,
+    puede_calificar_trabajo,
+    reportar_trabajo_no_completado,
+)
 
 router = APIRouter(prefix="/expertos", tags=["expertos"])
 
@@ -269,11 +286,112 @@ def consultar_mi_perfil(
                 tipo=documento.tipo,
                 nombre_documento=documento.nombre_documento,
                 estado=documento.estado,
+                institucion=documento.institucion,
+                nivel_academico=documento.nivel_academico,
+                anio_graduacion=documento.anio_graduacion,
+                emitida_el=documento.emitida_el,
+                vence_el=documento.vence_el,
+                observacion_revision=documento.observacion_revision,
             )
             for documento in repositorio_expertos.listar_credenciales(
                 sesion, perfil.id
             )
         ],
+    )
+
+
+@router.get(
+    "/mi-perfil/valoraciones",
+    response_model=ResumenCalificacionesExperto,
+)
+def consultar_mis_valoraciones(
+    usuario: Usuario = Depends(exigir_experto),
+    sesion: Session = Depends(obtener_sesion),
+) -> ResumenCalificacionesExperto:
+    perfil = repositorio_expertos.buscar_perfil_por_usuario(sesion, usuario)
+    if perfil is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró el perfil del experto.",
+        )
+    return obtener_resumen_calificaciones(sesion, perfil.id)
+
+
+@router.get(
+    "/mi-perfil/trabajos-completados",
+    response_model=list[TrabajoCompletadoExpertoRespuesta],
+)
+def consultar_trabajos_completados(
+    usuario: Usuario = Depends(exigir_experto),
+    sesion: Session = Depends(obtener_sesion),
+) -> list[TrabajoCompletadoExpertoRespuesta]:
+    perfil = repositorio_expertos.buscar_perfil_por_usuario(sesion, usuario)
+    if perfil is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró el perfil del experto.",
+        )
+    trabajos: list[TrabajoCompletadoExpertoRespuesta] = []
+    for coincidencia, necesidad in listar_trabajos_completados_experto(
+        sesion, perfil.id
+    ):
+        if coincidencia.completado_en is None:
+            continue
+        trabajos.append(
+            TrabajoCompletadoExpertoRespuesta(
+                coincidencia_id=coincidencia.id,
+                titulo=anonimizar_texto_necesidad(
+                    sesion, necesidad, necesidad.titulo
+                ),
+                completado_en=coincidencia.completado_en,
+                calificar_desde=fecha_habilitacion_calificacion(
+                    coincidencia.completado_en
+                ),
+                estado_disputa=coincidencia.estado_disputa,
+                motivo_disputa=coincidencia.motivo_disputa,
+                puede_reportar=(
+                    coincidencia.estado_disputa is None
+                    and not puede_calificar_trabajo(
+                        coincidencia.completado_en, coincidencia.estado_disputa
+                    )
+                ),
+            )
+        )
+    return trabajos
+
+
+@router.post(
+    "/mi-perfil/trabajos-completados/{coincidencia_id}/disputar",
+    response_model=TrabajoCompletadoExpertoRespuesta,
+)
+def reportar_trabajo_completado(
+    coincidencia_id: UUID,
+    solicitud: ReporteTrabajoSolicitud,
+    usuario: Usuario = Depends(exigir_experto),
+    sesion: Session = Depends(obtener_sesion),
+) -> TrabajoCompletadoExpertoRespuesta:
+    coincidencia = reportar_trabajo_no_completado(
+        sesion, usuario, coincidencia_id, solicitud
+    )
+    necesidad = sesion.get(Necesidad, coincidencia.necesidad_id)
+    if necesidad is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró la necesidad asociada.",
+        )
+    if coincidencia.completado_en is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="El trabajo dejó de estar marcado como completado.",
+        )
+    return TrabajoCompletadoExpertoRespuesta(
+        coincidencia_id=coincidencia.id,
+        titulo=anonimizar_texto_necesidad(sesion, necesidad, necesidad.titulo),
+        completado_en=coincidencia.completado_en,
+        calificar_desde=fecha_habilitacion_calificacion(coincidencia.completado_en),
+        estado_disputa=coincidencia.estado_disputa,
+        motivo_disputa=coincidencia.motivo_disputa,
+        puede_reportar=False,
     )
 
 
@@ -298,6 +416,26 @@ def guardar_datos_mi_perfil(
     return consultar_mi_perfil(usuario, sesion)
 
 
+@router.post("/mi-perfil/contacto", response_model=PerfilExpertoRespuesta)
+def actualizar_telefono_mi_perfil(
+    solicitud: TelefonoPerfilExpertoSolicitud,
+    usuario: Usuario = Depends(exigir_experto),
+    sesion: Session = Depends(obtener_sesion),
+) -> PerfilExpertoRespuesta:
+    try:
+        actualizar_telefono_experto(sesion, usuario, solicitud)
+    except PerfilExpertoNoEncontradoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró el perfil del experto.",
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(error)
+        ) from error
+    return consultar_mi_perfil(usuario, sesion)
+
+
 @router.put("/mi-perfil/disponibilidad", response_model=PerfilExpertoRespuesta)
 def actualizar_disponibilidad_mi_perfil(
     solicitud: DisponibilidadExpertoSolicitud,
@@ -312,6 +450,104 @@ def actualizar_disponibilidad_mi_perfil(
             detail="No se encontró el perfil del experto.",
         ) from error
     return consultar_mi_perfil(usuario, sesion)
+
+
+@router.post(
+    "/mi-perfil/actualizaciones",
+    response_model=CredencialExpertoRespuesta,
+)
+async def agregar_actualizacion_perfil(
+    tipo: Literal["certificacion_adicional", "estudio_adicional"] = Form(),
+    archivo: UploadFile = File(),
+    nombre_documento: str = Form(),
+    institucion: str = Form(),
+    nivel_academico: str | None = Form(default=None),
+    anio_graduacion: int | None = Form(default=None),
+    emitida_el: date | None = Form(default=None),
+    vence_el: date | None = Form(default=None),
+    usuario: Usuario = Depends(exigir_experto),
+    sesion: Session = Depends(obtener_sesion),
+) -> CredencialExpertoRespuesta:
+    nombre = nombre_documento.strip()
+    entidad = institucion.strip()
+    if not nombre or len(nombre) > 160:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="El nombre es obligatorio y no puede superar 160 caracteres.",
+        )
+    if not entidad or len(entidad) > 180:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="La institución es obligatoria y no puede superar 180 caracteres.",
+        )
+    nivel = (nivel_academico or "").strip() or None
+    if tipo == "estudio_adicional":
+        if nivel is None or len(nivel) > 80:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Indica un nivel académico de máximo 80 caracteres.",
+            )
+        if anio_graduacion is None or not 1950 <= anio_graduacion <= date.today().year + 5:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Indica un año de graduación válido.",
+            )
+    if (
+        tipo == "certificacion_adicional"
+        and emitida_el is not None
+        and vence_el is not None
+        and vence_el < emitida_el
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="La fecha de vencimiento no puede ser anterior a la fecha de emisión.",
+        )
+
+    contenido = await archivo.read(TAMANO_MAXIMO_PDF + 1)
+    try:
+        sha256 = validar_pdf(archivo.filename, archivo.content_type, contenido)
+    except PDFInvalidoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+
+    clave = guardar_pdf_privado(contenido)
+    try:
+        credencial = agregar_credencial_adicional(
+            sesion,
+            usuario,
+            tipo=tipo,
+            nombre_documento=nombre,
+            institucion=entidad,
+            clave_almacenamiento=clave,
+            sha256=sha256,
+            nivel_academico=nivel,
+            anio_graduacion=anio_graduacion,
+            emitida_el=emitida_el,
+            vence_el=vence_el,
+        )
+    except ValueError as error:
+        eliminar_pdf_privado(clave)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(error)
+        ) from error
+    except (PerfilExpertoNoEncontradoError, SQLAlchemyError):
+        eliminar_pdf_privado(clave)
+        raise
+
+    return CredencialExpertoRespuesta(
+        id=credencial.id,
+        tipo=credencial.tipo,
+        nombre_documento=credencial.nombre_documento,
+        estado=credencial.estado,
+        institucion=credencial.institucion,
+        nivel_academico=credencial.nivel_academico,
+        anio_graduacion=credencial.anio_graduacion,
+        emitida_el=credencial.emitida_el,
+        vence_el=credencial.vence_el,
+        observacion_revision=credencial.observacion_revision,
+    )
 
 
 @router.post("/mi-perfil/documentos", response_model=CredencialExpertoRespuesta)

@@ -151,7 +151,7 @@ def _requisitos_cumplidos(
             for nombre in sesion.scalars(
                 select(Credencial.nombre_documento).where(
                     Credencial.experto_id == perfil.id,
-                    Credencial.tipo == "certificacion",
+                    Credencial.tipo.in_(("certificacion", "certificacion_adicional")),
                     Credencial.estado == "verificado",
                     (Credencial.vence_el.is_(None))
                     | (Credencial.vence_el >= date.today()),
@@ -370,11 +370,22 @@ def _marcar_coincidencias_no_elegibles(
             coincidencia.estado = "no_elegible"
 
 
+def recalcular_coincidencias_solicitadas(sesion: Session) -> None:
+    necesidades = sesion.scalars(
+        select(Necesidad).where(
+            Necesidad.estado == "publicada",
+            Necesidad.busqueda_expertos_en.is_not(None),
+        )
+    ).all()
+    for necesidad in necesidades:
+        calcular_coincidencias(sesion, necesidad)
+
+
 def listar_coincidencias_administracion(
     sesion: Session, necesidad_id: UUID
 ) -> list[tuple[Coincidencia, PerfilExperto, PerfilTecnicoIndexado]]:
     necesidad = sesion.get(Necesidad, necesidad_id)
-    if necesidad is None:
+    if necesidad is None or necesidad.busqueda_expertos_en is None:
         return []
     return listar_coincidencias_elegibles(sesion, necesidad)
 
@@ -385,6 +396,8 @@ def listar_coincidencias_elegibles(
     *,
     limite: int | None = None,
 ) -> list[tuple[Coincidencia, PerfilExperto, PerfilTecnicoIndexado]]:
+    if necesidad.busqueda_expertos_en is None:
+        return []
     resultado = sesion.execute(
         select(Coincidencia, PerfilExperto, PerfilTecnicoIndexado, Usuario)
         .join(PerfilExperto, PerfilExperto.id == Coincidencia.experto_id)
@@ -420,6 +433,7 @@ def listar_recomendaciones_experto(
             .join(Necesidad, Necesidad.id == Coincidencia.necesidad_id)
             .where(
                 Coincidencia.experto_id == perfil.id,
+                Necesidad.busqueda_expertos_en.is_not(None),
                 Coincidencia.porcentaje >= UMBRAL_COINCIDENCIA,
                 Coincidencia.estado.in_(
                     ("pendiente_revision", "empresa_selecciono")

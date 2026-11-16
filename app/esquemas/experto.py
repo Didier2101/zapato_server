@@ -85,6 +85,19 @@ class DatosPerfilExpertoSolicitud(BaseModel):
         return telefono
 
 
+class TelefonoPerfilExpertoSolicitud(BaseModel):
+    telefono: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=7, max_length=20, pattern=r"^[0-9+() -]+$")
+    ]
+
+    @field_validator("telefono")
+    @classmethod
+    def validar_telefono(cls, telefono: str) -> str:
+        if sum(caracter.isdigit() for caracter in telefono) < 7:
+            raise ValueError("El teléfono debe incluir al menos 7 dígitos.")
+        return telefono
+
+
 class DisponibilidadExpertoSolicitud(BaseModel):
     tarifa_por_hora: Decimal | None = Field(
         default=None, gt=0, max_digits=12, decimal_places=2
@@ -119,6 +132,12 @@ class CredencialExpertoRespuesta(BaseModel):
     tipo: str
     nombre_documento: str | None
     estado: str
+    institucion: str | None = None
+    nivel_academico: str | None = None
+    anio_graduacion: int | None = None
+    emitida_el: date | None = None
+    vence_el: date | None = None
+    observacion_revision: str | None = None
 
 
 class PerfilExpertoRespuesta(BaseModel):

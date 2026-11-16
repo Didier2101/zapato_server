@@ -2,8 +2,11 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from datetime import datetime
+
 from sqlalchemy import (
     CheckConstraint,
+    DateTime,
     ForeignKey,
     JSON,
     Numeric,
@@ -22,6 +25,11 @@ class Coincidencia(ModeloIdentificado, ModeloConFechas, BaseDatos):
         CheckConstraint(
             "porcentaje >= 0 AND porcentaje <= 100",
             name="ck_coincidencias_porcentaje",
+        ),
+        CheckConstraint(
+            "estado_disputa IS NULL OR estado_disputa IN "
+            "('pendiente', 'aceptada', 'rechazada')",
+            name="ck_coincidencias_estado_disputa",
         ),
         UniqueConstraint(
             "necesidad_id", "experto_id", name="uq_coincidencias_necesidad_experto"
@@ -47,3 +55,7 @@ class Coincidencia(ModeloIdentificado, ModeloConFechas, BaseDatos):
     estado: Mapped[str] = mapped_column(
         String(24), nullable=False, default="pendiente_revision"
     )
+    completado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    disputa_completado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    motivo_disputa: Mapped[str | None] = mapped_column(String(1000))
+    estado_disputa: Mapped[str | None] = mapped_column(String(16))

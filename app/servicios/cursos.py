@@ -355,13 +355,9 @@ def evaluar_curso(
         and cursos_totales > 0
         and cursos_completados == cursos_totales
     ):
-        from app.servicios.matching import calcular_coincidencias
+        from app.servicios.matching import recalcular_coincidencias_solicitadas
 
-        necesidades_publicadas = sesion.scalars(
-            select(Necesidad).where(Necesidad.estado == "publicada")
-        ).all()
-        for necesidad in necesidades_publicadas:
-            calcular_coincidencias(sesion, necesidad)
+        recalcular_coincidencias_solicitadas(sesion)
     sesion.commit()
     return {
         "curso_id": curso.id,

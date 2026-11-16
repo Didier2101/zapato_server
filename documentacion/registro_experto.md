@@ -48,7 +48,7 @@ La regla `experto_habilitado_para_empresas` centraliza la elegibilidad tras apro
 - La contraseña exige de 12 a 128 caracteres y se almacena como hash scrypt con sal aleatoria; nunca se persiste ni retorna en claro.
 - La fecha de nacimiento debe demostrar una edad declarada de al menos 18 años. Se guarda como dato personal restringido del perfil y no se devuelve en la lista de revisión ni se comparte con empresas. La validación no sustituye la verificación de identidad con documentos.
 - El tipo y número de documento son obligatorios para enviar expedientes nuevos a revisión y solo son visibles para el experto y la administración. Una vez guardados no se pueden editar desde el perfil; solicita las correcciones a administración. Los perfiles existentes conservan su estado y deben completar estos datos cuando se habilite su actualización.
-- El teléfono de contacto es privado y se exige para enviar nuevos expedientes a revisión. Debe contener entre 7 y 20 caracteres permitidos y al menos 7 dígitos. Los perfiles ya enviados o aprobados conservan su estado.
+- El teléfono de contacto es privado y se exige para enviar nuevos expedientes a revisión. Debe contener entre 7 y 20 caracteres permitidos y al menos 7 dígitos. En un perfil aprobado puede actualizarse por separado sin cambiar su estado de verificación.
 - Campos y listas tienen límites de longitud; la API vuelve a validar independientemente del navegador.
 - El consentimiento debe ser explícitamente `true`. Se almacena tipo de tratamiento, versión `2026-11`, usuario y hora del servidor.
 - Un perfil nuevo queda con estado `borrador`; un administrador puede consultar su avance y, cuando se envía, revisar los datos técnicos y documentos. Las decisiones y las consultas administrativas se registran en auditoría.
@@ -56,5 +56,14 @@ La regla `experto_habilitado_para_empresas` centraliza la elegibilidad tras apro
 - La foto es obligatoria antes de enviar un expediente a revisión. Se aceptan JPEG, PNG y WebP hasta 5 MB; se decodifican, redimensionan y guardan como JPEG sin metadatos. Los perfiles ya aprobados no se bloquean por carecer de foto y pueden subirla posteriormente.
 - Los PDF se validan por tipo, tamaño e integridad antes de enviar el perfil a revisión. Su aprobación administrativa verifica el expediente, no equivale a una validación externa de cada emisor. Los originales anteriores a la migración se conservan localmente.
 - El registro confirma la propiedad del correo mediante un token aleatorio de un solo uso; solo se guarda su hash.
+
+## Actualizaciones de perfiles aprobados
+
+- `POST /api/v1/expertos/mi-perfil/contacto` actualiza el teléfono del experto aprobado de inmediato; no modifica su estado ni los datos usados para la verificación.
+- `POST /api/v1/expertos/mi-perfil/actualizaciones` recibe un PDF y los datos de una certificación o formación adicional. Cada envío crea una credencial independiente en estado `pendiente`; no reemplaza documentos ni datos ya aprobados.
+- Mientras una actualización está pendiente o es rechazada, el perfil conserva `verificado` y continúa usando únicamente sus datos aprobados. El experto puede consultar el estado y, si se rechaza, el motivo desde sus datos y documentos.
+- Administración decide cada actualización con `POST /api/v1/administracion/expertos/{perfil_id}/actualizaciones/{credencial_id}/aprobar` o `/rechazar`. Rechazar requiere un motivo de 10 a 1000 caracteres. Al aprobar una certificación, se agrega a las certificaciones verificadas y se recalculan el índice técnico y las coincidencias publicadas.
+- Una formación adicional aprobada se conserva como un registro separado junto con su institución, nivel, año y documento de respaldo; no sustituye la formación principal registrada.
+- La migración `0024_actualiza_perfil` agrega los metadatos y el motivo de revisión de estas credenciales.
 
 La versión es un marcador técnico y no reemplaza una política legal publicada. Antes de producción deben definirse el responsable del tratamiento, finalidades completas, derechos de titulares y canales para ejercerlos; también hacen falta límites de intentos y monitoreo antiabuso.

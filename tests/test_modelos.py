@@ -17,6 +17,7 @@ from app.modelos import (
     PerfilTecnicoIndexado,
     ProgresoCurso,
     Usuario,
+    ValoracionExperto,
 )
 
 
@@ -34,6 +35,7 @@ class PruebasIdentificadores(unittest.TestCase):
             PerfilTecnicoIndexado,
             ProgresoCurso,
             Usuario,
+            ValoracionExperto,
         )
 
         for modelo in modelos:
@@ -43,8 +45,8 @@ class PruebasIdentificadores(unittest.TestCase):
                 self.assertTrue(columna_id.type.as_uuid)
                 self.assertIsInstance(columna_id.default.arg(None), UUID)
 
-    def test_base_registra_las_quince_tablas_del_mvp(self) -> None:
-        self.assertEqual(len(BaseDatos.metadata.tables), 15)
+    def test_base_registra_las_dieciseis_tablas_del_mvp(self) -> None:
+        self.assertEqual(len(BaseDatos.metadata.tables), 16)
 
     def test_api_expone_rutas_de_salud_versionadas(self) -> None:
         rutas = aplicacion.openapi()["paths"]
@@ -61,6 +63,10 @@ class PruebasIdentificadores(unittest.TestCase):
         self.assertIn("/api/v1/empresas/cuenta", rutas)
         self.assertIn("/api/v1/empresas/mi-perfil", rutas)
         self.assertIn("/api/v1/empresas/necesidades", rutas)
+        self.assertIn("/api/v1/empresas/necesidades/{necesidad_id}/completar", rutas)
+        self.assertIn("/api/v1/empresas/necesidades/{necesidad_id}/valoraciones", rutas)
+        self.assertIn("/api/v1/expertos/mi-perfil/valoraciones", rutas)
+        self.assertIn("/api/v1/administracion/valoraciones/pendientes", rutas)
         self.assertIn(
             "/api/v1/administracion/necesidades/{necesidad_id}/coincidencias",
             rutas,

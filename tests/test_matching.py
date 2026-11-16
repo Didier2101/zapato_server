@@ -3,10 +3,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
 from app.base_datos.base import BaseDatos
+from app.esquemas.empresas import CrearNecesidadSolicitud
 from app.modelos.coincidencia import Coincidencia
 from app.modelos.configuracion_comercial import ConfiguracionComercial
 from app.modelos.credencial import Credencial
@@ -21,7 +22,12 @@ from app.servicios.matching import (
     anonimizar_texto_necesidad,
     calcular_coincidencias,
     calcular_valor_estimado,
+    listar_coincidencias_elegibles,
     listar_recomendaciones_experto,
+)
+from app.servicios.empresas import (
+    buscar_expertos_necesidad_empresa,
+    publicar_necesidad,
 )
 from app.servicios.perfil_tecnico import indexar_perfil_tecnico
 
@@ -240,6 +246,103 @@ class PruebasMotorMatching(unittest.TestCase):
             {"similitud_textual", "experiencia", "certificaciones"},
         )
 
+    def test_empresa_inicia_la_busqueda_de_expertos_manualmente(self) -> None:
+        experto = self.agregar_experto(
+            correo="busqueda-manual@example.com",
+            ciudad="Cali",
+            anos=8,
+            completar_cursos=True,
+        )
+        necesidad = self.necesidad(requiere_tarjeta=False)
+
+        self.assertIsNone(necesidad.busqueda_expertos_en)
+        self.assertEqual(listar_coincidencias_elegibles(self.sesion, necesidad), [])
+
+        actualizada = buscar_expertos_necesidad_empresa(
+            self.sesion, self.empresa_usuario, necesidad.id
+        )
+
+        self.assertIsNotNone(actualizada.busqueda_expertos_en)
+        coincidencias = listar_coincidencias_elegibles(self.sesion, actualizada)
+        self.assertEqual(len(coincidencias), 1)
+        self.assertEqual(coincidencias[0][1].id, experto.id)
+
+    def test_publicar_necesidad_no_inicia_automaticamente_el_matching(self) -> None:
+        experto = self.agregar_experto(
+            correo="publicacion-manual@example.com",
+            ciudad="Cali",
+            anos=8,
+            completar_cursos=True,
+        )
+        fecha_inicio = date.today() + timedelta(days=1)
+        experto.dias_disponibles = [fecha_inicio.weekday()]
+        experto.tarifa_por_hora = Decimal("100000")
+        self.empresa.razon_social = "Empresa de prueba"
+        self.empresa.nit = "9001234567"
+        self.empresa.sector = "Alimentos"
+        self.empresa.direccion = "Calle 10 # 20-30"
+        self.empresa.nombre_contacto = "María Pérez"
+        self.empresa.telefono_contacto = "+57 300 123 4567"
+        self.sesion.commit()
+
+        necesidad = publicar_necesidad(
+            self.sesion,
+            self.empresa_usuario,
+            CrearNecesidadSolicitud(
+                titulo="Consultoría de inocuidad y HACCP",
+                descripcion=(
+                    "Se requiere asesoría para implementar HACCP y fortalecer "
+                    "la inocuidad alimentaria."
+                ),
+                fecha_inicio=fecha_inicio,
+                tipo_duracion="horas",
+                cantidad_duracion=2,
+                hora_inicio=time(9, 0),
+            ),
+        )
+
+        self.assertIsNone(necesidad.busqueda_expertos_en)
+        self.assertEqual(
+            listar_coincidencias_elegibles(self.sesion, necesidad), []
+        )
+        self.assertEqual(
+            self.sesion.scalars(
+                select(Coincidencia).where(
+                    Coincidencia.necesidad_id == necesidad.id
+                )
+            ).all(),
+            [],
+        )
+
+    def test_certificacion_adicional_habilita_requisito_solo_despues_de_aprobacion(self) -> None:
+        experto = self.agregar_experto(
+            correo="certificacion-adicional@example.com",
+            ciudad="Cali",
+            anos=8,
+            completar_cursos=True,
+        )
+        necesidad = self.necesidad(requiere_tarjeta=False)
+        necesidad.certificaciones_requeridas = ["ISO 27001"]
+        credencial = Credencial(
+            id=uuid4(),
+            experto_id=experto.id,
+            tipo="certificacion_adicional",
+            nombre_documento="ISO 27001",
+            clave_almacenamiento=f"{uuid4().hex}.pdf",
+            estado="pendiente",
+        )
+        self.sesion.add(credencial)
+        self.sesion.commit()
+
+        self.assertEqual(calcular_coincidencias(self.sesion, necesidad), [])
+
+        credencial.estado = "verificado"
+        self.sesion.commit()
+        coincidencias = calcular_coincidencias(self.sesion, necesidad)
+
+        self.assertEqual(len(coincidencias), 1)
+        self.assertEqual(coincidencias[0].experto_id, experto.id)
+
     def test_excluye_tarjeta_profesional_vencida_o_ausente(self) -> None:
         experto = self.agregar_experto(
             correo="sin-tarjeta@example.com",
@@ -325,6 +428,7 @@ class PruebasMotorMatching(unittest.TestCase):
             completar_cursos=True,
         )
         necesidad = self.necesidad(requiere_tarjeta=False)
+        necesidad.busqueda_expertos_en = datetime.now(timezone.utc)
         necesidad.certificaciones_requeridas = []
         coincidencia = Coincidencia(
             id=uuid4(),

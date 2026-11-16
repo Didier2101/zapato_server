@@ -14,6 +14,7 @@ from pydantic import (
 )
 from typing_extensions import Annotated
 from app.esquemas.comercial import EstimacionEmpresa, EstimacionExperto
+from app.esquemas.valoraciones import ResumenCalificacionesExperto
 
 
 class RegistroEmpresaSolicitud(BaseModel):
@@ -171,6 +172,7 @@ class NecesidadRespuesta(BaseModel):
     requiere_tarjeta_profesional: bool = False
     presupuesto_minimo: Decimal | None = None
     presupuesto_maximo: Decimal | None = None
+    busqueda_expertos_en: datetime | None = None
     creado_en: datetime
     cantidad_coincidencias: int
 
@@ -190,6 +192,12 @@ class CoincidenciaEmpresaRespuesta(BaseModel):
     valor_estimado: Decimal | None
     estimacion: EstimacionEmpresa | None
     seleccionada: bool
+    servicio_completado: bool
+    calificar_desde: datetime | None
+    calificacion_habilitada: bool
+    estado_disputa: str | None
+    valoracion_realizada: bool
+    calificaciones: ResumenCalificacionesExperto
 
 
 class SeleccionarCoincidenciaSolicitud(BaseModel):

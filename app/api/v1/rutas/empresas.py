@@ -20,6 +20,10 @@ from app.esquemas.empresas import (
     SeleccionarCoincidenciaSolicitud,
     SeleccionCoincidenciaRespuesta,
 )
+from app.esquemas.valoraciones import (
+    CrearValoracionSolicitud,
+    ValoracionCreadaRespuesta,
+)
 from app.modelos.necesidad import Necesidad
 from app.modelos.perfil_empresa import PerfilEmpresa
 from app.modelos.coincidencia import Coincidencia
@@ -41,7 +45,12 @@ from app.servicios.empresas import (
     actualizar_necesidad_empresa,
     cambiar_estado_necesidad_empresa,
     cancelar_seleccion_coincidencia_empresa,
+    buscar_expertos_necesidad_empresa,
     seleccionar_coincidencia_empresa,
+)
+from app.servicios.valoraciones import (
+    crear_valoracion_empresa,
+    marcar_trabajo_completado,
 )
 
 router = APIRouter(prefix="/empresas", tags=["empresas"])
@@ -206,6 +215,21 @@ def consultar_coincidencias_empresa(
 
 
 @router.post(
+    "/necesidades/{necesidad_id}/buscar-expertos",
+    response_model=NecesidadRespuesta,
+)
+def buscar_expertos_para_necesidad_empresa(
+    necesidad_id: UUID,
+    usuario: Usuario = Depends(exigir_empresa),
+    sesion: Session = Depends(obtener_sesion),
+) -> NecesidadRespuesta:
+    necesidad = buscar_expertos_necesidad_empresa(
+        sesion, usuario, necesidad_id
+    )
+    return respuesta_necesidad(sesion, necesidad)
+
+
+@router.post(
     "/necesidades/{necesidad_id}/seleccion",
     response_model=SeleccionCoincidenciaRespuesta,
 )
@@ -224,10 +248,43 @@ def seleccionar_experto_para_necesidad(
     )
 
 
+@router.post(
+    "/necesidades/{necesidad_id}/completar",
+    response_model=NecesidadRespuesta,
+)
+def completar_trabajo_empresa(
+    necesidad_id: UUID,
+    usuario: Usuario = Depends(exigir_empresa),
+    sesion: Session = Depends(obtener_sesion),
+) -> NecesidadRespuesta:
+    necesidad = marcar_trabajo_completado(sesion, usuario, necesidad_id)
+    return respuesta_necesidad(sesion, necesidad)
+
+
+@router.post(
+    "/necesidades/{necesidad_id}/valoraciones",
+    response_model=ValoracionCreadaRespuesta,
+    status_code=status.HTTP_201_CREATED,
+)
+def valorar_experto_empresa(
+    necesidad_id: UUID,
+    solicitud: CrearValoracionSolicitud,
+    usuario: Usuario = Depends(exigir_empresa),
+    sesion: Session = Depends(obtener_sesion),
+) -> ValoracionCreadaRespuesta:
+    return crear_valoracion_empresa(
+        sesion, usuario, necesidad_id, solicitud
+    )
+
+
 def respuesta_necesidad(
     sesion: Session, necesidad: Necesidad
 ) -> NecesidadRespuesta:
-    cantidad_coincidencias = len(listar_coincidencias_elegibles(sesion, necesidad))
+    cantidad_coincidencias = (
+        len(listar_coincidencias_elegibles(sesion, necesidad))
+        if necesidad.busqueda_expertos_en is not None
+        else 0
+    )
     if sesion.scalar(
         select(Coincidencia.id).where(
             Coincidencia.necesidad_id == necesidad.id,
@@ -253,6 +310,7 @@ def respuesta_necesidad(
         requiere_tarjeta_profesional=necesidad.requiere_tarjeta_profesional,
         presupuesto_minimo=necesidad.presupuesto_minimo,
         presupuesto_maximo=necesidad.presupuesto_maximo,
+        busqueda_expertos_en=necesidad.busqueda_expertos_en,
         creado_en=necesidad.creado_en,
         cantidad_coincidencias=cantidad_coincidencias,
     )

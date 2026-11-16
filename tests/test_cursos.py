@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -217,7 +217,7 @@ class PruebasCursosObligatorios(unittest.TestCase):
         ))
         self.assertFalse(experto_habilitado_para_empresas(self.sesion, self.perfil))
 
-    def test_completar_ultimo_curso_recalcula_necesidades_publicadas(self) -> None:
+    def test_completar_ultimo_curso_recalcula_necesidades_busquedas_solicitadas(self) -> None:
         self.perfil.titulo_profesional = "Ingeniera de alimentos"
         self.perfil.ciudad = "Cali"
         self.perfil.resumen_tecnico = (
@@ -256,6 +256,7 @@ class PruebasCursosObligatorios(unittest.TestCase):
             cantidad_duracion=2,
             hora_inicio=time(9, 0),
             estado="publicada",
+            busqueda_expertos_en=datetime.now(timezone.utc),
         )
         self.sesion.add(empresa)
         self.sesion.commit()

@@ -1,7 +1,7 @@
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import Date, ForeignKey, String, Uuid
+from sqlalchemy import Date, ForeignKey, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.base_datos.base import BaseDatos, ModeloConFechas, ModeloIdentificado
@@ -23,5 +23,9 @@ class Credencial(ModeloIdentificado, ModeloConFechas, BaseDatos):
     estado: Mapped[str] = mapped_column(
         String(24), nullable=False, default="pendiente"
     )
+    institucion: Mapped[str | None] = mapped_column(String(180))
+    nivel_academico: Mapped[str | None] = mapped_column(String(80))
+    anio_graduacion: Mapped[int | None] = mapped_column(Integer)
+    observacion_revision: Mapped[str | None] = mapped_column(String(1000))
     emitida_el: Mapped[date | None] = mapped_column(Date)
     vence_el: Mapped[date | None] = mapped_column(Date)

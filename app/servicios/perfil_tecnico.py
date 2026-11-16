@@ -61,7 +61,9 @@ def _texto_pdf_tecnico(
     consulta = select(Credencial).where(
         Credencial.experto_id == perfil.id,
         Credencial.estado == "verificado",
-        Credencial.tipo.in_(("titulo", "certificacion")),
+        Credencial.tipo.in_(
+            ("titulo", "certificacion", "certificacion_adicional", "estudio_adicional")
+        ),
     )
     documentos = list(sesion.scalars(consulta).all())
     terminos: list[str] = []
@@ -87,6 +89,25 @@ def indexar_perfil_tecnico(
     sesion: Session, perfil: PerfilExperto, usuario: Usuario
 ) -> PerfilTecnicoIndexado:
     terminos_pdf, documentos_leidos = _texto_pdf_tecnico(sesion, perfil, usuario)
+    formacion_adicional = [
+        " ".join(
+            valor
+            for valor in (
+                documento.nombre_documento,
+                documento.nivel_academico,
+                documento.institucion,
+                str(documento.anio_graduacion) if documento.anio_graduacion else None,
+            )
+            if valor
+        )
+        for documento in sesion.scalars(
+            select(Credencial).where(
+                Credencial.experto_id == perfil.id,
+                Credencial.tipo == "estudio_adicional",
+                Credencial.estado == "verificado",
+            )
+        ).all()
+    ]
     hoja_vida = {
         "titulo_profesional": perfil.titulo_profesional,
         "resumen_tecnico": (
@@ -101,6 +122,7 @@ def indexar_perfil_tecnico(
         "nivel_academico": perfil.nivel_academico,
         "programa_academico": perfil.programa_academico,
         "anio_graduacion": perfil.anio_graduacion,
+        "formacion_adicional": formacion_adicional,
     }
     texto_perfil = " ".join(
         str(valor)
