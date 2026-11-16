@@ -43,8 +43,8 @@ class PruebasIdentificadores(unittest.TestCase):
                 self.assertTrue(columna_id.type.as_uuid)
                 self.assertIsInstance(columna_id.default.arg(None), UUID)
 
-    def test_base_registra_las_doce_tablas_del_mvp(self) -> None:
-        self.assertEqual(len(BaseDatos.metadata.tables), 12)
+    def test_base_registra_las_quince_tablas_del_mvp(self) -> None:
+        self.assertEqual(len(BaseDatos.metadata.tables), 15)
 
     def test_api_expone_rutas_de_salud_versionadas(self) -> None:
         rutas = aplicacion.openapi()["paths"]
