@@ -8,6 +8,7 @@ from app.main import aplicacion
 from app.modelos import (
     Acuerdo,
     Coincidencia,
+    CorreoPendiente,
     Credencial,
     Curso,
     EventoAuditoria,
@@ -26,6 +27,7 @@ class PruebasIdentificadores(unittest.TestCase):
         modelos = (
             Acuerdo,
             Coincidencia,
+            CorreoPendiente,
             Credencial,
             Curso,
             EventoAuditoria,
@@ -45,8 +47,8 @@ class PruebasIdentificadores(unittest.TestCase):
                 self.assertTrue(columna_id.type.as_uuid)
                 self.assertIsInstance(columna_id.default.arg(None), UUID)
 
-    def test_base_registra_las_dieciseis_tablas_del_mvp(self) -> None:
-        self.assertEqual(len(BaseDatos.metadata.tables), 16)
+    def test_base_registra_las_diecisiete_tablas_del_mvp(self) -> None:
+        self.assertEqual(len(BaseDatos.metadata.tables), 17)
 
     def test_api_expone_rutas_de_salud_versionadas(self) -> None:
         rutas = aplicacion.openapi()["paths"]

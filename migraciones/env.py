@@ -9,6 +9,7 @@ from app.modelos import (  # noqa: F401
     Coincidencia,
     Consentimiento,
     ConfiguracionComercial,
+    CorreoPendiente,
     Credencial,
     Curso,
     EventoAuditoria,

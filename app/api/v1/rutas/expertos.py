@@ -27,6 +27,7 @@ from app.esquemas.experto import (
     OportunidadExpertoRespuesta,
     PerfilExpertoRespuesta,
     RecomendacionesExpertoRespuesta,
+    RespuestaSolicitudExperto,
     RegistroCuentaExpertoSolicitud,
     TelefonoPerfilExpertoSolicitud,
 )
@@ -84,6 +85,10 @@ from app.servicios.valoraciones import (
     obtener_resumen_calificaciones,
     puede_calificar_trabajo,
     reportar_trabajo_no_completado,
+)
+from app.servicios.solicitudes_expertos import (
+    responder_solicitud_experto,
+    vence_solicitud,
 )
 
 router = APIRouter(prefix="/expertos", tags=["expertos"])
@@ -175,11 +180,54 @@ def consultar_oportunidades_experto(
                     for motivo in coincidencia.justificacion
                     if motivo["tipo"] != "tarifa"
                 ],
+                coincidencia_id=coincidencia.id,
                 seleccionada=coincidencia.estado == "empresa_selecciono",
+                solicitud_pendiente=coincidencia.estado == "pendiente_aceptacion",
+                solicitud_vence_en=(
+                    vence_solicitud(coincidencia)
+                    if coincidencia.estado == "pendiente_aceptacion"
+                    else None
+                ),
                 estimacion=calcular_estimacion(valor, configuracion_comercial)[1] if (valor := calcular_valor_estimado(perfil, necesidad)) is not None else None,
             )
             for coincidencia, necesidad in oportunidades
         ],
+    )
+
+
+@router.post(
+    "/oportunidades/{coincidencia_id}/aceptar",
+    response_model=RespuestaSolicitudExperto,
+)
+def aceptar_solicitud_empresa(
+    coincidencia_id: UUID,
+    usuario: Usuario = Depends(exigir_experto),
+    sesion: Session = Depends(obtener_sesion),
+) -> RespuestaSolicitudExperto:
+    coincidencia = responder_solicitud_experto(
+        sesion, usuario, coincidencia_id, aceptar=True
+    )
+    return RespuestaSolicitudExperto(
+        coincidencia_id=coincidencia.id,
+        estado=coincidencia.estado,
+    )
+
+
+@router.post(
+    "/oportunidades/{coincidencia_id}/rechazar",
+    response_model=RespuestaSolicitudExperto,
+)
+def rechazar_solicitud_empresa(
+    coincidencia_id: UUID,
+    usuario: Usuario = Depends(exigir_experto),
+    sesion: Session = Depends(obtener_sesion),
+) -> RespuestaSolicitudExperto:
+    coincidencia = responder_solicitud_experto(
+        sesion, usuario, coincidencia_id, aceptar=False
+    )
+    return RespuestaSolicitudExperto(
+        coincidencia_id=coincidencia.id,
+        estado=coincidencia.estado,
     )
 
 

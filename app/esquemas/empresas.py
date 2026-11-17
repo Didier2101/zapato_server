@@ -192,6 +192,8 @@ class CoincidenciaEmpresaRespuesta(BaseModel):
     valor_estimado: Decimal | None
     estimacion: EstimacionEmpresa | None
     seleccionada: bool
+    solicitud_pendiente: bool
+    solicitud_vence_en: datetime | None
     servicio_completado: bool
     calificar_desde: datetime | None
     calificacion_habilitada: bool

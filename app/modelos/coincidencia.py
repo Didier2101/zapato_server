@@ -55,6 +55,9 @@ class Coincidencia(ModeloIdentificado, ModeloConFechas, BaseDatos):
     estado: Mapped[str] = mapped_column(
         String(24), nullable=False, default="pendiente_revision"
     )
+    solicitud_enviada_en: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     completado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     disputa_completado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     motivo_disputa: Mapped[str | None] = mapped_column(String(1000))

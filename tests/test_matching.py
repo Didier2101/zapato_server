@@ -7,11 +7,16 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
 from app.base_datos.base import BaseDatos
-from app.esquemas.empresas import CrearNecesidadSolicitud
+from app.esquemas.empresas import (
+    CrearNecesidadSolicitud,
+    SeleccionarCoincidenciaSolicitud,
+)
 from app.modelos.coincidencia import Coincidencia
 from app.modelos.configuracion_comercial import ConfiguracionComercial
 from app.modelos.credencial import Credencial
 from app.modelos.curso import Curso
+from app.modelos.correo_pendiente import CorreoPendiente
+from app.modelos.evento_auditoria import EventoAuditoria
 from app.modelos.necesidad import Necesidad
 from app.modelos.perfil_empresa import PerfilEmpresa
 from app.modelos.perfil_experto import PerfilExperto
@@ -28,6 +33,11 @@ from app.servicios.matching import (
 from app.servicios.empresas import (
     buscar_expertos_necesidad_empresa,
     publicar_necesidad,
+    seleccionar_coincidencia_empresa,
+)
+from app.servicios.solicitudes_expertos import (
+    expirar_solicitudes_expertos,
+    responder_solicitud_experto,
 )
 from app.servicios.perfil_tecnico import indexar_perfil_tecnico
 
@@ -266,6 +276,119 @@ class PruebasMotorMatching(unittest.TestCase):
         coincidencias = listar_coincidencias_elegibles(self.sesion, actualizada)
         self.assertEqual(len(coincidencias), 1)
         self.assertEqual(coincidencias[0][1].id, experto.id)
+
+    def test_seleccion_envia_solicitud_pendiente_y_encola_correo_al_experto(self) -> None:
+        experto = self.agregar_experto(
+            correo="solicitud@example.com",
+            ciudad="Cali",
+            anos=8,
+            completar_cursos=True,
+        )
+        necesidad = self.necesidad(requiere_tarjeta=False)
+        necesidad = buscar_expertos_necesidad_empresa(
+            self.sesion, self.empresa_usuario, necesidad.id
+        )
+        candidato = listar_coincidencias_elegibles(self.sesion, necesidad)[0][0]
+
+        seleccionada = seleccionar_coincidencia_empresa(
+            self.sesion,
+            self.empresa_usuario,
+            necesidad.id,
+            SeleccionarCoincidenciaSolicitud(coincidencia_id=candidato.id),
+        )
+
+        correo = self.sesion.scalar(select(CorreoPendiente))
+        evento = self.sesion.scalar(
+            select(EventoAuditoria).where(
+                EventoAuditoria.tipo_evento == "empresa_solicito_experto",
+                EventoAuditoria.recurso_id == candidato.id,
+            )
+        )
+        self.assertEqual(seleccionada.estado, "pendiente_aceptacion")
+        self.assertIsNotNone(seleccionada.solicitud_enviada_en)
+        self.assertEqual(correo.destinatario, "solicitud@example.com")
+        self.assertIn("48 horas", correo.contenido)
+        self.assertIsNotNone(evento)
+        self.assertEqual(candidato.experto_id, experto.id)
+
+    def test_experto_acepta_y_empresa_recibe_notificacion_por_correo(self) -> None:
+        experto = self.agregar_experto(
+            correo="acepta@example.com",
+            ciudad="Cali",
+            anos=8,
+            completar_cursos=True,
+        )
+        necesidad = self.necesidad(requiere_tarjeta=False)
+        necesidad = buscar_expertos_necesidad_empresa(
+            self.sesion, self.empresa_usuario, necesidad.id
+        )
+        candidato = listar_coincidencias_elegibles(self.sesion, necesidad)[0][0]
+        seleccionada = seleccionar_coincidencia_empresa(
+            self.sesion,
+            self.empresa_usuario,
+            necesidad.id,
+            SeleccionarCoincidenciaSolicitud(coincidencia_id=candidato.id),
+        )
+        usuario_experto = self.sesion.get(Usuario, experto.usuario_id)
+
+        respuesta = responder_solicitud_experto(
+            self.sesion,
+            usuario_experto,
+            seleccionada.id,
+            aceptar=True,
+        )
+
+        correo_empresa = self.sesion.scalar(
+            select(CorreoPendiente).where(
+                CorreoPendiente.destinatario == self.empresa_usuario.correo
+            )
+        )
+        self.assertEqual(respuesta.estado, "empresa_selecciono")
+        self.assertIsNotNone(correo_empresa)
+        self.assertIn("aceptó", correo_empresa.asunto)
+        self.assertEqual(
+            self.sesion.scalar(
+                select(EventoAuditoria.tipo_evento).where(
+                    EventoAuditoria.recurso_id == seleccionada.id,
+                    EventoAuditoria.tipo_evento == "experto_acepto_solicitud",
+                )
+            ),
+            "experto_acepto_solicitud",
+        )
+
+    def test_solicitud_vencida_libera_necesidad_y_notifica_a_empresa(self) -> None:
+        experto = self.agregar_experto(
+            correo="vence@example.com",
+            ciudad="Cali",
+            anos=8,
+            completar_cursos=True,
+        )
+        necesidad = self.necesidad(requiere_tarjeta=False)
+        necesidad = buscar_expertos_necesidad_empresa(
+            self.sesion, self.empresa_usuario, necesidad.id
+        )
+        candidato = listar_coincidencias_elegibles(self.sesion, necesidad)[0][0]
+        seleccionada = seleccionar_coincidencia_empresa(
+            self.sesion,
+            self.empresa_usuario,
+            necesidad.id,
+            SeleccionarCoincidenciaSolicitud(coincidencia_id=candidato.id),
+        )
+        momento_vencido = datetime.now(timezone.utc) + timedelta(hours=49)
+
+        expiradas = expirar_solicitudes_expertos(self.sesion, momento_vencido)
+
+        self.assertEqual(expiradas, 1)
+        self.assertEqual(seleccionada.estado, "no_seleccionado")
+        self.assertEqual(
+            self.sesion.scalar(
+                select(CorreoPendiente.destinatario).where(
+                    CorreoPendiente.asunto == "La solicitud venció"
+                )
+            ),
+            self.empresa_usuario.correo,
+        )
+        self.assertEqual(experto.id, seleccionada.experto_id)
 
     def test_publicar_necesidad_no_inicia_automaticamente_el_matching(self) -> None:
         experto = self.agregar_experto(

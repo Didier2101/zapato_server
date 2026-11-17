@@ -1,5 +1,5 @@
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
@@ -33,6 +33,10 @@ from app.servicios.matching import (
     listar_coincidencias_elegibles,
 )
 from app.servicios.registro_experto import VERSION_POLITICA_DATOS
+from app.servicios.solicitudes_expertos import (
+    registrar_cancelacion_solicitud,
+    registrar_solicitud_enviada,
+)
 from app.servicios.valoraciones import (
     fecha_habilitacion_calificacion,
     obtener_resumen_calificaciones,
@@ -321,7 +325,7 @@ def actualizar_necesidad_empresa(
     seleccionada = sesion.scalar(
         select(Coincidencia.id).where(
             Coincidencia.necesidad_id == necesidad.id,
-            Coincidencia.estado == "empresa_selecciono",
+            Coincidencia.estado.in_(("empresa_selecciono", "pendiente_aceptacion")),
         )
     )
     if seleccionada is not None:
@@ -381,6 +385,32 @@ def cambiar_estado_necesidad_empresa(
     estado_nuevo = "publicada" if solicitud.activa else "desactivada"
     if necesidad.estado != estado_nuevo:
         necesidad.estado = estado_nuevo
+        if not solicitud.activa:
+            solicitud_pendiente = sesion.scalar(
+                select(Coincidencia).where(
+                    Coincidencia.necesidad_id == necesidad.id,
+                    Coincidencia.estado == "pendiente_aceptacion",
+                )
+            )
+            if solicitud_pendiente is not None:
+                experto = sesion.get(
+                    PerfilExperto, solicitud_pendiente.experto_id
+                )
+                experto_usuario = (
+                    sesion.get(Usuario, experto.usuario_id)
+                    if experto is not None
+                    else None
+                )
+                solicitud_pendiente.estado = "pendiente_revision"
+                solicitud_pendiente.solicitud_enviada_en = None
+                if experto_usuario is not None:
+                    registrar_cancelacion_solicitud(
+                        sesion,
+                        usuario,
+                        necesidad,
+                        solicitud_pendiente,
+                        experto_usuario,
+                    )
         if solicitud.activa and necesidad.busqueda_expertos_en is not None:
             calcular_coincidencias(sesion, necesidad)
         sesion.add(
@@ -417,7 +447,7 @@ def buscar_expertos_necesidad_empresa(
     if sesion.scalar(
         select(Coincidencia.id).where(
             Coincidencia.necesidad_id == necesidad.id,
-            Coincidencia.estado == "empresa_selecciono",
+            Coincidencia.estado.in_(("empresa_selecciono", "pendiente_aceptacion")),
         )
     ):
         raise HTTPException(
@@ -498,7 +528,7 @@ def listar_coincidencias_empresa(
         )
         .where(
             Coincidencia.necesidad_id == necesidad.id,
-            Coincidencia.estado == "empresa_selecciono",
+            Coincidencia.estado.in_(("empresa_selecciono", "pendiente_aceptacion")),
         )
     ).first()
     if seleccionada is not None:
@@ -529,7 +559,14 @@ def listar_coincidencias_empresa(
             programa_academico=None,
             valor_estimado=calcular_valor_estimado(perfil, necesidad),
             estimacion=calcular_estimacion(valor, configuracion)[0] if (valor := calcular_valor_estimado(perfil, necesidad)) is not None else None,
-            seleccionada=coincidencia.estado == "empresa_selecciono",
+            seleccionada=coincidencia.estado in ("empresa_selecciono", "pendiente_aceptacion"),
+            solicitud_pendiente=coincidencia.estado == "pendiente_aceptacion",
+            solicitud_vence_en=(
+                coincidencia.solicitud_enviada_en + timedelta(hours=48)
+                if coincidencia.estado == "pendiente_aceptacion"
+                and coincidencia.solicitud_enviada_en is not None
+                else None
+            ),
             servicio_completado=coincidencia.completado_en is not None,
             calificar_desde=(
                 fecha_habilitacion_calificacion(coincidencia.completado_en)
@@ -569,7 +606,7 @@ def cancelar_seleccion_coincidencia_empresa(
     seleccionada = sesion.scalar(
         select(Coincidencia).where(
             Coincidencia.necesidad_id == necesidad.id,
-            Coincidencia.estado == "empresa_selecciono",
+            Coincidencia.estado.in_(("empresa_selecciono", "pendiente_aceptacion")),
         )
     )
     if seleccionada is None:
@@ -582,7 +619,10 @@ def cancelar_seleccion_coincidencia_empresa(
             status_code=status.HTTP_409_CONFLICT,
             detail="No puedes cancelar la selección después de completar el trabajo.",
         )
+    experto = sesion.get(PerfilExperto, seleccionada.experto_id)
+    experto_usuario = sesion.get(Usuario, experto.usuario_id) if experto else None
     seleccionada.estado = "pendiente_revision"
+    seleccionada.solicitud_enviada_en = None
     otras_selecciones = sesion.scalars(
         select(Coincidencia).where(
             Coincidencia.necesidad_id == necesidad.id,
@@ -596,15 +636,24 @@ def cancelar_seleccion_coincidencia_empresa(
         and necesidad.busqueda_expertos_en is not None
     ):
         calcular_coincidencias(sesion, necesidad)
-    sesion.add(
-        EventoAuditoria(
-            id=uuid4(),
-            actor_id=usuario.id,
-            tipo_evento="empresa_cancelo_seleccion_coincidencia",
-            tipo_recurso="necesidad",
-            recurso_id=necesidad.id,
+    if experto_usuario is not None:
+        registrar_cancelacion_solicitud(
+            sesion,
+            usuario,
+            necesidad,
+            seleccionada,
+            experto_usuario,
         )
-    )
+    else:
+        sesion.add(
+            EventoAuditoria(
+                id=uuid4(),
+                actor_id=usuario.id,
+                tipo_evento="empresa_cancelo_seleccion_coincidencia",
+                tipo_recurso="necesidad",
+                recurso_id=necesidad.id,
+            )
+        )
     sesion.commit()
     sesion.refresh(necesidad)
     return necesidad
@@ -645,7 +694,7 @@ def seleccionar_coincidencia_empresa(
     ya_seleccionada = sesion.scalar(
         select(Coincidencia.id).where(
             Coincidencia.necesidad_id == necesidad.id,
-            Coincidencia.estado == "empresa_selecciono",
+            Coincidencia.estado.in_(("empresa_selecciono", "pendiente_aceptacion")),
         )
     )
     if ya_seleccionada is not None:
@@ -669,20 +718,33 @@ def seleccionar_coincidencia_empresa(
             detail="La opción ya no está disponible. Actualiza la lista de candidatos.",
         )
 
-    for coincidencia, _, _ in elegibles:
+    experto_elegido: PerfilExperto | None = None
+    for coincidencia, perfil, _ in elegibles:
         coincidencia.estado = (
-            "empresa_selecciono"
+            "pendiente_aceptacion"
             if coincidencia.id == elegida.id
             else "no_seleccionado"
         )
-    sesion.add(
-        EventoAuditoria(
-            id=uuid4(),
-            actor_id=usuario.id,
-            tipo_evento="empresa_selecciono_coincidencia",
-            tipo_recurso="coincidencia",
-            recurso_id=elegida.id,
+        if coincidencia.id == elegida.id:
+            experto_elegido = perfil
+    usuario_experto = (
+        sesion.get(Usuario, experto_elegido.usuario_id)
+        if experto_elegido is not None
+        else None
+    )
+    if usuario_experto is None:
+        sesion.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No se encontró la cuenta del experto.",
         )
+    registrar_solicitud_enviada(
+        sesion,
+        usuario,
+        empresa,
+        necesidad,
+        elegida,
+        usuario_experto,
     )
     sesion.commit()
     sesion.refresh(elegida)

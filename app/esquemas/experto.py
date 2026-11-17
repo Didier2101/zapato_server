@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -189,7 +189,14 @@ class OportunidadExpertoRespuesta(BaseModel):
     porcentaje: Decimal
     justificacion: list[dict[str, str]]
     seleccionada: bool
+    solicitud_pendiente: bool
+    solicitud_vence_en: datetime | None
     estimacion: EstimacionExperto | None
+
+
+class RespuestaSolicitudExperto(BaseModel):
+    coincidencia_id: UUID
+    estado: str
 
 
 class RecomendacionesExpertoRespuesta(BaseModel):

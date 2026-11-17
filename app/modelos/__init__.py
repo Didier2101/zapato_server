@@ -2,6 +2,7 @@ from app.modelos.acuerdo import Acuerdo
 from app.modelos.coincidencia import Coincidencia
 from app.modelos.consentimiento import Consentimiento
 from app.modelos.configuracion_comercial import ConfiguracionComercial
+from app.modelos.correo_pendiente import CorreoPendiente
 from app.modelos.credencial import Credencial
 from app.modelos.curso import Curso
 from app.modelos.evento_auditoria import EventoAuditoria
@@ -20,6 +21,7 @@ __all__ = [
     "Coincidencia",
     "Consentimiento",
     "ConfiguracionComercial",
+    "CorreoPendiente",
     "Credencial",
     "Curso",
     "EventoAuditoria",

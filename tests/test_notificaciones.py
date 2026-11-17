@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from uuid import uuid4
 from unittest.mock import patch
 
@@ -9,6 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.base_datos.base import BaseDatos
 from app.api.v1.rutas.notificaciones import _consultar_contadores
+from app.modelos.coincidencia import Coincidencia
+from app.modelos.correo_pendiente import CorreoPendiente
 from app.modelos.necesidad import Necesidad
 from app.modelos.evento_auditoria import EventoAuditoria
 from app.modelos.perfil_empresa import PerfilEmpresa
@@ -17,8 +20,11 @@ from app.modelos.solicitud_desactivacion import SolicitudDesactivacion
 from app.modelos.usuario import Usuario
 from app.servicios.notificaciones import (
     aprobacion_pendiente, contadores_administracion, marcar_aprobacion_vista,
-    marcar_necesidad_vista,
+    marcar_necesidad_vista, marcar_respuesta_empresa_vista,
+    marcar_solicitud_experto_vista, respuestas_empresa_no_leidas,
+    solicitudes_experto_no_leidas,
 )
+from app.servicios.correos_pendientes import procesar_correos_pendientes
 from app.nucleo.seguridad import crear_token_sesion
 
 
@@ -132,3 +138,100 @@ class PruebasNotificaciones(unittest.TestCase):
         self.perfil.estado_verificacion = "pendiente"
         self.sesion.commit()
         self.assertIsNone(aprobacion_pendiente(self.sesion, self.experto.id))
+
+    def test_solicitud_y_respuesta_notifican_solo_a_las_cuentas_relacionadas(self) -> None:
+        coincidencia = Coincidencia(
+            id=uuid4(),
+            necesidad_id=self.necesidad.id,
+            experto_id=self.perfil.id,
+            porcentaje=Decimal("80"),
+            justificacion=[],
+            estado="pendiente_aceptacion",
+            solicitud_enviada_en=datetime.now(timezone.utc),
+        )
+        solicitud = EventoAuditoria(
+            id=uuid4(),
+            actor_id=self.empresa_usuario.id,
+            tipo_evento="empresa_solicito_experto",
+            tipo_recurso="coincidencia",
+            recurso_id=coincidencia.id,
+        )
+        self.sesion.add_all([coincidencia, solicitud])
+        self.sesion.commit()
+
+        avisos_experto = solicitudes_experto_no_leidas(
+            self.sesion, self.experto.id
+        )
+
+        self.assertEqual(len(avisos_experto), 1)
+        self.assertEqual(avisos_experto[0]["evento_id"], str(solicitud.id))
+        self.assertEqual(
+            respuestas_empresa_no_leidas(self.sesion, self.empresa_usuario.id),
+            [],
+        )
+        with self.assertRaises(HTTPException) as error:
+            marcar_solicitud_experto_vista(
+                self.sesion, self.otro_admin.id, solicitud.id
+            )
+        self.assertEqual(error.exception.status_code, 404)
+        marcar_solicitud_experto_vista(
+            self.sesion, self.experto.id, solicitud.id
+        )
+        self.assertEqual(
+            solicitudes_experto_no_leidas(self.sesion, self.experto.id), []
+        )
+
+        coincidencia.estado = "empresa_selecciono"
+        respuesta = EventoAuditoria(
+            id=uuid4(),
+            actor_id=self.experto.id,
+            tipo_evento="experto_acepto_solicitud",
+            tipo_recurso="coincidencia",
+            recurso_id=coincidencia.id,
+        )
+        self.sesion.add(respuesta)
+        self.sesion.commit()
+        avisos_empresa = respuestas_empresa_no_leidas(
+            self.sesion, self.empresa_usuario.id
+        )
+        self.assertEqual(len(avisos_empresa), 1)
+        self.assertEqual(avisos_empresa[0]["evento_id"], str(respuesta.id))
+        marcar_respuesta_empresa_vista(
+            self.sesion, self.empresa_usuario.id, respuesta.id
+        )
+        self.assertEqual(
+            respuestas_empresa_no_leidas(self.sesion, self.empresa_usuario.id),
+            [],
+        )
+
+    def test_cola_de_correo_reintenta_fallos_y_registra_envios(self) -> None:
+        correo = CorreoPendiente(
+            destinatario="experto@example.com",
+            asunto="Nueva solicitud",
+            contenido="Tienes una solicitud.",
+            proximo_intento_en=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+        self.sesion.add(correo)
+        self.sesion.commit()
+        ahora = datetime.now(timezone.utc)
+
+        with patch(
+            "app.servicios.correos_pendientes.enviar_correo",
+            side_effect=HTTPException(status_code=503, detail="SMTP no disponible"),
+        ):
+            self.assertEqual(procesar_correos_pendientes(self.sesion, ahora), 0)
+        self.sesion.refresh(correo)
+        self.assertEqual(correo.intentos, 1)
+        self.assertEqual(correo.ultimo_error, "SMTP no disponible")
+        self.assertIsNone(correo.enviado_en)
+
+        correo.proximo_intento_en = ahora - timedelta(seconds=1)
+        self.sesion.commit()
+        with patch("app.servicios.correos_pendientes.enviar_correo") as enviar:
+            self.assertEqual(procesar_correos_pendientes(self.sesion, ahora), 1)
+        enviar.assert_called_once_with(
+            "experto@example.com", "Nueva solicitud", "Tienes una solicitud."
+        )
+        self.sesion.refresh(correo)
+        self.assertIsNotNone(correo.enviado_en)
+        self.assertIsNone(correo.ultimo_error)

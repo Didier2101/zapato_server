@@ -344,6 +344,7 @@ def calcular_coincidencias(sesion: Session, necesidad: Necesidad) -> list[Coinci
             coincidencia.justificacion = justificacion
             if coincidencia.estado not in {
                 "empresa_selecciono",
+                "pendiente_aceptacion",
                 "no_seleccionado",
             }:
                 coincidencia.estado = "pendiente_revision"
@@ -364,7 +365,10 @@ def _marcar_coincidencias_no_elegibles(
     for coincidencia in existentes:
         if (
             coincidencia.id not in ids_elegibles
-            and coincidencia.estado != "empresa_selecciono"
+            and coincidencia.estado not in {
+                "empresa_selecciono",
+                "pendiente_aceptacion",
+            }
         ):
             coincidencia.porcentaje = Decimal("0")
             coincidencia.estado = "no_elegible"
@@ -436,7 +440,11 @@ def listar_recomendaciones_experto(
                 Necesidad.busqueda_expertos_en.is_not(None),
                 Coincidencia.porcentaje >= UMBRAL_COINCIDENCIA,
                 Coincidencia.estado.in_(
-                    ("pendiente_revision", "empresa_selecciono")
+                    (
+                        "pendiente_revision",
+                        "pendiente_aceptacion",
+                        "empresa_selecciono",
+                    )
                 ),
                 Necesidad.estado == "publicada",
             )
