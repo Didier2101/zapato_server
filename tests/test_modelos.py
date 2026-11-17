@@ -51,7 +51,8 @@ class PruebasIdentificadores(unittest.TestCase):
         self.assertEqual(len(BaseDatos.metadata.tables), 17)
 
     def test_api_expone_rutas_de_salud_versionadas(self) -> None:
-        rutas = aplicacion.openapi()["paths"]
+        esquema_api = aplicacion.openapi()
+        rutas = esquema_api["paths"]
         self.assertIn("/api/v1/salud", rutas)
         self.assertIn("/api/v1/salud/listo", rutas)
         self.assertIn("/api/v1/autenticacion/iniciar-sesion", rutas)
@@ -60,6 +61,10 @@ class PruebasIdentificadores(unittest.TestCase):
         self.assertIn("/api/v1/administracion/expertos/seguimiento", rutas)
         self.assertIn("/api/v1/administracion/expertos/{perfil_id}/seguimiento", rutas)
         self.assertIn("/api/v1/administracion/cursos/{curso_id}/publicar", rutas)
+        oportunidad = esquema_api["components"]["schemas"][
+            "OportunidadExpertoRespuesta"
+        ]
+        self.assertIn("coincidencia_id", oportunidad["required"])
         self.assertIn("/api/v1/expertos/cursos", rutas)
         self.assertIn("/api/v1/expertos/cursos/{curso_id}/evaluar", rutas)
         self.assertIn("/api/v1/empresas/cuenta", rutas)

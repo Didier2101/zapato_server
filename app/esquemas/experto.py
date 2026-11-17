@@ -174,6 +174,7 @@ class PerfilExpertoRespuesta(BaseModel):
 
 
 class OportunidadExpertoRespuesta(BaseModel):
+    coincidencia_id: UUID
     necesidad_id: UUID
     titulo: str
     descripcion: str
