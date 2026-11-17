@@ -3,7 +3,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0027_solicitudes_experto_y_correos"
+revision = "0027_solicitudes_experto"
 down_revision = "0026_busqueda_expertos_a_demanda"
 branch_labels = None
 depends_on = None
